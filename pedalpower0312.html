@@ -1,0 +1,174 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Bike Power BLE Dashboard</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    body{font-family:Arial,Helvetica,sans-serif;margin:18px;background:#f4f8fb}
+    .card{background:#fff;border-radius:8px;padding:12px;margin:10px 0;box-shadow:0 1px 4px rgba(0,0,0,0.08)}
+    label{display:block;margin-top:8px}
+    input[type=number]{width:120px;padding:6px}
+    button{padding:8px 12px;margin-top:8px}
+    .tele {display:flex;gap:12px;flex-wrap:wrap}
+    .tele div{min-width:140px}
+  </style>
+</head>
+<body>
+  <h2>Bluetooth Bike Power Dashboard</h2>
+
+  <div class="card">
+    <button id="btnConnect">Connect to Bike (BLE)</button>
+    <button id="btnDisconnect" disabled>Disconnect</button>
+  </div>
+
+  <div class="card">
+    <form id="settingsForm">
+      <label>Weight (kg): <input id="weight" type="number" step="0.1" value="70"></label>
+      <label>Height (cm): <input id="height" type="number" step="1" value="170"></label>
+      <button type="submit">Send Settings</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <h4>Live Telemetry</h4>
+    <div class="tele">
+      <div><strong>Speed</strong><div id="speed">-- km/h</div></div>
+      <div><strong>Calories</strong><div id="cal">-- kcal</div></div>
+      <div><strong>Energy</strong><div id="energy">-- Wh</div></div>
+      <div><strong>Power</strong><div id="power">-- W</div></div>
+      <div><strong>Voltage</strong><div id="voltage">-- V</div></div>
+      <div><strong>Current</strong><div id="current">-- A</div></div>
+      <div><strong>PWM</strong><div id="pwm">--</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h4>Manual PWM Override</h4>
+    <input type="range" id="pwmSlider" min="0" max="1023" value="512" />
+    <div>Value: <span id="pwmVal">512</span></div>
+    <button id="sendPwm" disabled>Send PWM</button>
+  </div>
+
+<script>
+  // UUIDs must match the ESP32 sketch
+  const SERVICE_UUID = "12345678-1234-5678-1234-56789abcdef0";
+  const SETTINGS_CHAR = "12345678-1234-5678-1234-56789abcdef1";
+  const TELEMETRY_CHAR = "12345678-1234-5678-1234-56789abcdef2";
+  const PWM_CHAR = "12345678-1234-5678-1234-56789abcdef3";
+
+  let device, server, service;
+  let settingsChar, telemetryChar, pwmChar;
+  let connected = false;
+
+  const btnConnect = document.getElementById('btnConnect');
+  const btnDisconnect = document.getElementById('btnDisconnect');
+  const settingsForm = document.getElementById('settingsForm');
+  const weightInput = document.getElementById('weight');
+  const heightInput = document.getElementById('height');
+
+  const speedEl = document.getElementById('speed');
+  const calEl = document.getElementById('cal');
+  const energyEl = document.getElementById('energy');
+  const powerEl = document.getElementById('power');
+  const voltEl = document.getElementById('voltage');
+  const currEl = document.getElementById('current');
+  const pwmEl = document.getElementById('pwm');
+
+  const pwmSlider = document.getElementById('pwmSlider');
+  const pwmVal = document.getElementById('pwmVal');
+  const sendPwmBtn = document.getElementById('sendPwm');
+
+  pwmSlider.addEventListener('input', () => pwmVal.textContent = pwmSlider.value);
+
+  btnConnect.onclick = async () => {
+    try {
+      device = await navigator.bluetooth.requestDevice({
+        filters: [{ services: [SERVICE_UUID] }],
+        optionalServices: [SERVICE_UUID]
+      });
+      device.addEventListener('gattserverdisconnected', onDisconnected);
+      server = await device.gatt.connect();
+      service = await server.getPrimaryService(SERVICE_UUID);
+
+      settingsChar = await service.getCharacteristic(SETTINGS_CHAR);
+      telemetryChar = await service.getCharacteristic(TELEMETRY_CHAR);
+      pwmChar = await service.getCharacteristic(PWM_CHAR);
+
+      await telemetryChar.startNotifications();
+      telemetryChar.addEventListener('characteristicvaluechanged', handleTelemetry);
+
+      connected = true;
+      btnDisconnect.disabled = false;
+      btnConnect.disabled = true;
+      sendPwmBtn.disabled = false;
+      console.log("Connected to bike");
+    } catch (err) {
+      console.error("Connection failed", err);
+      alert("BLE connect failed: " + err);
+    }
+  };
+
+  btnDisconnect.onclick = async () => {
+    if (device && device.gatt.connected) device.gatt.disconnect();
+    onDisconnected();
+  };
+
+  function onDisconnected() {
+    connected = false;
+    btnConnect.disabled = false;
+    btnDisconnect.disabled = true;
+    sendPwmBtn.disabled = true;
+    console.log("Disconnected");
+  }
+
+  settingsForm.onsubmit = async (ev) => {
+    ev.preventDefault();
+    if (!settingsChar) { alert("Not connected"); return; }
+    const w = parseFloat(weightInput.value) || 70;
+    const h = parseFloat(heightInput.value) || 170;
+    // send simple ASCII "W=70;H=170"
+    const payload = `W=${w};H=${h}`;
+    const encoder = new TextEncoder();
+    await settingsChar.writeValue(encoder.encode(payload));
+    console.log("Sent settings:", payload);
+  };
+
+  sendPwmBtn.onclick = async () => {
+    if (!pwmChar) { alert("Not connected"); return; }
+    const val = parseInt(pwmSlider.value);
+    const payload = `PWM=${val}`;
+    const encoder = new TextEncoder();
+    await pwmChar.writeValue(encoder.encode(payload));
+    console.log("Manual PWM sent:", val);
+  };
+
+  function handleTelemetry(event) {
+    // telemetry arrives as JSON string
+    const value = event.target.value;
+    const decoder = new TextDecoder('utf-8');
+    const str = decoder.decode(value.buffer);
+    try {
+      const data = JSON.parse(str);
+      speedEl.textContent = data.speed + " km/h";
+      calEl.textContent = Number(data.cal).toFixed(2) + " kcal";
+      energyEl.textContent = Number(data.energy).toFixed(3) + " Wh";
+      powerEl.textContent = Number(data.power).toFixed(2) + " W";
+      voltEl.textContent = Number(data.voltage).toFixed(2) + " V";
+      currEl.textContent = Number(data.current).toFixed(3) + " A";
+      pwmEl.textContent = data.pwm;
+      // update slider to reflect device pwm (if not in manual mode you may want this)
+      pwmSlider.value = data.pwm;
+      pwmVal.textContent = data.pwm;
+    } catch (e) {
+      console.warn("Invalid telemetry JSON:", str);
+    }
+  }
+
+  // Warn if Web Bluetooth is not available
+  if (!navigator.bluetooth) {
+    alert("Web Bluetooth API not available in this browser. Use Chrome/Edge on desktop or Android Chrome.");
+  }
+</script>
+</body>
+</html>
